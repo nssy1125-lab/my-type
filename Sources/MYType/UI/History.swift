@@ -134,6 +134,7 @@ struct Row: View {
         Menu {
           if entry.status == .ok { Button("复制") { copy(entry.text) } }
           if !entry.raw.isEmpty { Button("复制听写原文") { copy(entry.raw) } }
+          if entry.mode == .dictate && !entry.raw.isEmpty && store.hasKey { Button("重新整理") { engine.retidy(entry) } }
           Divider()
           Button("删除", role: .destructive) { store.remove(entry) }
         } label: { Image(systemName: "ellipsis").foregroundStyle(Color.dim).frame(width: 32, height: 32) }

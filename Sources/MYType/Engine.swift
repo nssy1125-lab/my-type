@@ -88,6 +88,29 @@ final class Engine: ObservableObject {
     Task { await process(e, wav: wav, fresh: false) }
   }
 
+  /// Tidies an earlier dictation again from what Whisper heard, with today's rules;
+  /// the result replaces it in the history and goes to the clipboard.
+  @MainActor
+  func retidy(_ e: Entry) {
+    guard e.mode == .dictate, !e.raw.isEmpty, store.hasKey else { return }
+    let kind = store.kind(bundle: e.bundle)
+    let ctx = AI.Context(app: e.app.isEmpty ? "其他 App" : e.app, kind: kind, tone: store.tone(kind), style: store.style, words: store.words.map(\.prompt))
+    hud.say("整理中…")
+    Task { @MainActor in
+      var e = e
+      do {
+        let t1 = Date()
+        let r = try await AI.tidy(store.fixHeard(e.raw), ctx, accurate: store.accurate)
+        e.ms?["ai"] = Int(Date().timeIntervalSince(t1) * 1000)
+        e.text = Layout.lists(store.fixHeard(r.text))
+        e.status = .ok; e.error = nil
+        finish(e, fresh: false, paste: true, note: nil)
+      } catch {
+        hud.say("没整理：\(error.localizedDescription)", for: 2.5)
+      }
+    }
+  }
+
   @MainActor
   private func process(_ start: Entry, wav: URL, fresh: Bool) async {
     var e = start
@@ -114,18 +137,19 @@ final class Engine: ObservableObject {
     }
 
     let kind = store.kind(bundle: e.bundle)
-    let ctx = AI.Context(app: e.app.isEmpty ? "其他 App" : e.app, kind: kind, tone: store.tone(kind), style: store.style, words: store.words.map(\.text))
+    let ctx = AI.Context(app: e.app.isEmpty ? "其他 App" : e.app, kind: kind, tone: store.tone(kind), style: store.style, words: store.words.map(\.prompt))
     switch e.mode {
     case .dictate:
       // a short, clean phrase is pasted at once: nothing for Claude to tidy
-      if !store.hasKey || Command.plain(raw) { e.text = Command.punctuate(raw); return finish(e, fresh: fresh, paste: true, note: nil) }
+      if !store.hasKey || Command.plain(raw) { e.text = store.fixHeard(Command.punctuate(raw)); return finish(e, fresh: fresh, paste: true, note: nil) }
       hud.say("整理中…")
       do {
         let t1 = Date()
-        let (t, new) = try await AI.tidy(raw, ctx, accurate: store.accurate)
+        let r = try await AI.tidy(store.fixHeard(raw), ctx, accurate: store.accurate)
         e.ms?["ai"] = Int(Date().timeIntervalSince(t1) * 1000)
-        e.text = t
-        store.learn(new)
+        e.text = Layout.lists(store.fixHeard(r.text))
+        store.learnHeard(r.fixes, raw: raw)
+        store.learn(r.newWords)
         finish(e, fresh: fresh, paste: true, note: nil)
       } catch {
         e.text = raw
@@ -297,6 +321,27 @@ struct AnswerView: View {
       }
     }
     .padding(.horizontal, 18).padding(.bottom, 16).padding(.top, 30)
+  }
+}
+
+/// A safety net for when Claude leaves a 「第一…第二…」 all on one line.
+enum Layout {
+  private static let marker = try! NSRegularExpression(pattern: "第[一二三四五六七八九十]+(?:点|条|个是|[，、：:,])")
+
+  static func lists(_ t: String) -> String {
+    guard !t.contains("\n") else { return t }
+    let ns = t as NSString
+    let hits = marker.matches(in: t, range: NSRange(location: 0, length: ns.length)).map(\.range.location).filter { $0 > 0 }
+    guard hits.count >= 2 else { return t }
+    var out = t
+    for at in hits.reversed() {
+      let i = String.Index(utf16Offset: at, in: out)
+      // drop the comma or space just before, then break the line
+      var cut = i
+      while cut > out.startIndex, "，,、 ；;".contains(out[out.index(before: cut)]) { cut = out.index(before: cut) }
+      out.replaceSubrange(cut..<i, with: "\n")
+    }
+    return out
   }
 }
 

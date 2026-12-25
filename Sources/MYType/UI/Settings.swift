@@ -130,7 +130,7 @@ struct AccountPage: View {
     checking = true
     Task { @MainActor in
       do {
-        let (t, _) = try await AI.tidy("嗯那个我明天三点不是四点要开会", AI.Context(app: "备忘录", kind: .notes, tone: Kind.notes.tone, style: "", words: []), accurate: false)
+        let t = try await AI.tidy("嗯那个我明天三点不是四点要开会", AI.Context(app: "备忘录", kind: .notes, tone: Kind.notes.tone, style: "", words: []), accurate: false).text
         result = "可以用。试整理：\(t)"
       } catch { result = error.localizedDescription }
       checking = false

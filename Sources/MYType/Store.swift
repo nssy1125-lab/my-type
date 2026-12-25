@@ -41,6 +41,11 @@ struct Word: Codable, Identifiable, Hashable {
   var text: String
   var auto: Bool
   var added = Date()
+  /// how Whisper has misheard it (e.g. "HicksView" for Higgsfield); always changed to `text`
+  var heard: [String]? = nil
+
+  /// for Claude: the word, and how it has been misheard before
+  var prompt: String { (heard ?? []).isEmpty ? text : "\(text)（常被听成：\(heard!.joined(separator: "、"))）" }
 }
 
 /// A key on the keyboard, by its key code. Modifiers count left and right apart.
@@ -73,7 +78,7 @@ enum Kind: String, Codable, CaseIterable, Identifiable {
   var icon: String { ["chat": "bubble.left.and.bubble.right", "mail": "envelope", "ai": "sparkles", "notes": "doc.text", "other": "ellipsis"][rawValue]! }
   var tone: String {
     switch self {
-    case .chat: return "像传讯息一样口语、简短，不要变正式；句尾不用句号。"
+    case .chat: return "像传讯息一样口语、简短，不要变正式；句尾不用句号。讲了几件事还是分行列出。"
     case .mail: return "完整通顺的句子，礼貌但不客套，太长就分段。"
     case .ai: return "写成清楚的指令或问题，技术词和英文原样保留；有几件事就列点，让 AI 好读。"
     case .notes: return "整理成清楚的重点，适合的地方用清单。"
@@ -190,6 +195,54 @@ final class Store: ObservableObject {
   func remove(_ e: Entry) {
     history.removeAll { $0.id == e.id }
     try? FileManager.default.removeItem(at: Store.audio(e.id))
+  }
+
+  /// Every misheard form in the dictionary changed to the word itself. Latin forms
+  /// match whole words, any case, with or without the spaces between their parts.
+  func fixHeard(_ s: String) -> String {
+    var out = s
+    for w in words {
+      for h in w.heard ?? [] where Store.canMishear(h, as: w.text) {
+        let parts = Store.parts(h).map { NSRegularExpression.escapedPattern(for: $0) }
+        guard !parts.isEmpty else { continue }
+        let pattern = "(?<![A-Za-z0-9])" + parts.joined(separator: "\\s*") + "(?![A-Za-z0-9])"
+        guard let re = try? NSRegularExpression(pattern: pattern, options: .caseInsensitive) else { continue }
+        out = re.stringByReplacingMatches(in: out, range: NSRange(out.startIndex..., in: out), withTemplate: NSRegularExpression.escapedTemplate(for: w.text))
+      }
+    }
+    return out
+  }
+
+  /// "HicksView" or "Hicks view" → ["Hicks", "View"], so either spacing matches
+  static func parts(_ s: String) -> [String] {
+    var out: [String] = [], cur = ""
+    var prev: Character?
+    for c in s {
+      if c.isWhitespace { if !cur.isEmpty { out.append(cur) }; cur = ""; prev = nil; continue }
+      if let p = prev, p.isLowercase, c.isUppercase, !cur.isEmpty { out.append(cur); cur = "" }
+      cur.append(c); prev = c
+    }
+    if !cur.isEmpty { out.append(cur) }
+    return out
+  }
+
+  /// a misheard form must not be part of the word itself ("Claude" for "Claude Code" would
+  /// turn every Claude Code into Claude Code Code)
+  static func canMishear(_ h: String, as word: String) -> Bool {
+    h.count >= 2 && !word.localizedCaseInsensitiveContains(h) && !h.localizedCaseInsensitiveContains(word)
+  }
+
+  /// Claude changed `heard` to a dictionary word: remember it, so next time it is fixed even without Claude.
+  func learnHeard(_ fixes: [(heard: String, word: String)], raw: String) {
+    for f in fixes {
+      let h = f.heard.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard h.count >= 3, h.count <= 40, raw.localizedCaseInsensitiveContains(h),
+            let i = words.firstIndex(where: { $0.text.caseInsensitiveCompare(f.word.trimmingCharacters(in: .whitespaces)) == .orderedSame }),
+            Store.canMishear(h, as: words[i].text),
+            !words.contains(where: { $0.text.caseInsensitiveCompare(h) == .orderedSame }),
+            !(words[i].heard ?? []).contains(where: { $0.caseInsensitiveCompare(h) == .orderedSame }) else { continue }
+      words[i].heard = Array(((words[i].heard ?? []) + [h]).suffix(8))
+    }
   }
 
   func learn(_ new: [String]) {

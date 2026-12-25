@@ -54,7 +54,12 @@ struct WordCard: View {
   var body: some View {
     HStack(spacing: 14) {
       Image(systemName: word.auto ? "sparkle" : "pencil").font(.system(size: 15, weight: .bold)).foregroundStyle(word.auto ? Color.mint : Color.dim)
-      Text(word.text).font(.system(size: 18)).foregroundStyle(Color.ink).lineLimit(1)
+      VStack(alignment: .leading, spacing: 2) {
+        Text(word.text).font(.system(size: 18)).foregroundStyle(Color.ink).lineLimit(1)
+        if let h = word.heard, !h.isEmpty {
+          Text("常被听成 \(h.joined(separator: "、"))").font(.system(size: 12)).foregroundStyle(Color.dim).lineLimit(1).help(h.joined(separator: "、"))
+        }
+      }
       Spacer()
       if hover {
         Button { store.words.removeAll { $0.id == word.id } } label: { Image(systemName: "xmark").font(.system(size: 13, weight: .semibold)).foregroundStyle(Color.dim) }.buttonStyle(.plain).help("从词典删掉")
@@ -74,11 +79,15 @@ struct WordSheet: View {
   @Environment(\.dismiss) var dismiss
   let word: Word?
   @State private var text = ""
+  @State private var heard = ""
   var body: some View {
     VStack(alignment: .leading, spacing: 18) {
       Text(word == nil ? "新词" : "修改").font(.system(size: 24, weight: .bold))
       Text("人名、品牌、工具，照你想要的写法打进来。听写和整理都会照这个写。").font(.system(size: 14)).foregroundStyle(Color.dim)
-      TextField("例如：Seedance", text: $text).textFieldStyle(.roundedBorder).font(.system(size: 16)).onSubmit(save)
+      TextField("例如：Higgsfield", text: $text).textFieldStyle(.roundedBorder).font(.system(size: 16)).onSubmit(save)
+      Text("常被听成（可不填）").font(.system(size: 14, weight: .semibold)).padding(.top, 4)
+      Text("听写以前写错的样子，用逗号分开。遇到就一定改成上面的写法，不用等 Claude。整理时 Claude 改过的，也会自动记在这里。").font(.system(size: 13)).foregroundStyle(Color.dim).fixedSize(horizontal: false, vertical: true)
+      TextField("例如：HicksView, Higgs field", text: $heard).textFieldStyle(.roundedBorder).font(.system(size: 16)).onSubmit(save)
       HStack {
         Spacer()
         Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
@@ -86,13 +95,16 @@ struct WordSheet: View {
       }
     }
     .padding(26).frame(width: 420)
-    .onAppear { text = word?.text ?? "" }
+    .onAppear { text = word?.text ?? ""; heard = (word?.heard ?? []).joined(separator: ", ") }
   }
   private func save() {
     let t = text.trimmingCharacters(in: .whitespaces)
     guard !t.isEmpty else { return }
-    if let word, let i = store.words.firstIndex(where: { $0.id == word.id }) { store.words[i].text = t; store.words[i].auto = false }
-    else if !store.words.contains(where: { $0.text.lowercased() == t.lowercased() }) { store.words.insert(Word(text: t, auto: false), at: 0) }
+    let h = heard.split(whereSeparator: { ",，、\n".contains($0) }).map { $0.trimmingCharacters(in: .whitespaces) }.filter { Store.canMishear($0, as: t) }
+    let forms: [String]? = h.isEmpty ? nil : h
+    if let word, let i = store.words.firstIndex(where: { $0.id == word.id }) { store.words[i].text = t; store.words[i].auto = false; store.words[i].heard = forms }
+    else if let i = store.words.firstIndex(where: { $0.text.lowercased() == t.lowercased() }) { if let forms { store.words[i].heard = Array(Set((store.words[i].heard ?? []) + forms)).sorted() } }
+    else { store.words.insert(Word(text: t, auto: false, heard: forms), at: 0) }
     dismiss()
   }
 }
